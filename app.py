@@ -107,20 +107,75 @@ def offline_answer(prompt, mode="General Assistant", memory=""):
     return ("I'm running in **Offline Demo Mode**, so I can answer common built-in topics and help search uploaded documents, "
             "but I don't have a live language model connected. Open **Settings** to add an optional Gemini API key for richer AI responses.")
 
+def get_gemini_key():
+    """Read the Gemini key from Streamlit Secrets, environment, or this session."""
+    key = ""
+    try:
+        key = str(st.secrets.get("GEMINI_API_KEY", "")).strip()
+    except Exception:
+        pass
+    return key or os.getenv("GEMINI_API_KEY", "").strip() or st.session_state.get("api_key", "").strip()
+
+
 def gemini_answer(prompt, history, mode, memory):
-    key = os.getenv("GEMINI_API_KEY") or st.session_state.get("api_key", "")
+    key = get_gemini_key()
     if not key:
         return None
     try:
-        import google.generativeai as genai
-        genai.configure(api_key=key)
-        model = genai.GenerativeModel("gemini-1.5-flash",
-            system_instruction=f"You are NEXORA AI, a helpful, accurate assistant. Current mode: {mode}. User context: {memory or 'None'}. Be clear, safe and concise. If unsure, say so.")
-        chat = model.start_chat(history=history[-12:])
-        response = chat.send_message(prompt)
-        return response.text
+        from google import genai
+        client = genai.Client(api_key=key)
+
+        previous_turns = []
+        for item in (history or [])[-12:]:
+            role = item.get("role", "user")
+            parts = item.get("parts", [])
+            text_parts = []
+            for part in parts:
+                if isinstance(part, str):
+                    text_parts.append(part)
+                elif isinstance(part, dict) and part.get("text"):
+                    text_parts.append(str(part["text"]))
+            if text_parts:
+                label = "User" if role == "user" else "NEXORA AI"
+                previous_turns.append(f"{label}: {' '.join(text_parts)}")
+
+        system_prompt = (
+            "You are NEXORA AI, a helpful, accurate and practical AI assistant. "
+            f"Current workspace: {mode}. Saved user context: {memory or 'None'}. "
+            "Answer the user's actual question directly, explain clearly, use examples when useful, "
+            "admit uncertainty instead of inventing facts, and match the user's language when possible."
+        )
+        conversation = "\\n".join(previous_turns)
+        full_prompt = (
+            f"{system_prompt}\\n\\nRecent conversation:\\n"
+            f"{conversation or 'No previous conversation.'}\\n\\n"
+            f"User's latest message:\\n{prompt}"
+        )
+        response = client.models.generate_content(
+            model="gemini-3.8-flash",
+            contents=full_prompt
+        )
+        answer = getattr(response, "text", None)
+        if answer and answer.strip():
+            return answer.strip()
+        return "Gemini responded, but no text was returned. Please try asking in a different way."
     except Exception as e:
-        return f"AI connection issue: {str(e)[:240]}. Check your API key and connection in Settings. Your project still works in Offline Demo Mode."
+        message = str(e).lower()
+        if any(term in message for term in ["api key not valid", "invalid api key", "unauthorized", "401"]):
+            return ("Gemini rejected the API key. Check that the key was copied completely from Google AI Studio "
+                    "and that it belongs to a Gemini API project. Do not share the key here.")
+        if any(term in message for term in ["permission", "forbidden", "403"]):
+            return ("Gemini access was denied for this key or project. Check the API key's project access "
+                    "and whether the Gemini API is enabled.")
+        if any(term in message for term in ["not found", "404", "model"]):
+            return ("The selected Gemini model is not available for this API key or endpoint. "
+                    "Check model availability in Google AI Studio.")
+        if any(term in message for term in ["quota", "resource_exhausted", "429", "rate"]):
+            return ("Gemini's request limit has been reached for now. Check your Google AI Studio usage and limits, "
+                    "then try again later.")
+        if any(term in message for term in ["timeout", "connection", "network"]):
+            return "NEXORA AI could not reach Gemini because of a connection problem. Please try again."
+        return f"Gemini connection error: {str(e)[:300]}"
 
 def assistant_reply(prompt, mode="General Assistant"):
     memory = get_profile("memory", "")
@@ -184,8 +239,8 @@ with st.sidebar:
     page = st.radio("WORKSPACES", ["✦ Overview", "◉ AI Chat", "✎ Writing Studio", "⌘ Code Assistant", "▤ Document Intelligence", "◌ Settings"], label_visibility="visible")
     st.markdown("---")
     st.markdown("**AI STATUS**")
-    connected = bool(os.getenv("GEMINI_API_KEY") or st.session_state.get("api_key"))
-    st.markdown("🟢 Connected" if connected else "🟡 Offline Demo Mode")
+    connected = bool(get_gemini_key())
+    st.markdown("🟢 Gemini key configured" if connected else "🟡 Offline Demo Mode")
     st.caption("Your data is stored in this app's local SQLite database.")
     if st.button("Clear current chat", use_container_width=True):
         st.session_state.messages = []
@@ -198,7 +253,7 @@ if page == "✦ Overview":
     <div class="hero-sub">One workspace for conversations, ideas, code and knowledge.</div></div>""", unsafe_allow_html=True)
     count = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
     c1,c2,c3 = st.columns(3)
-    for col, label, val in [(c1,"MESSAGES SAVED",str(count)),(c2,"WORKSPACES","5"),(c3,"AI ENGINE","Connected" if connected else "Offline")]:
+    for col, label, val in [(c1,"MESSAGES SAVED",str(count)),(c2,"WORKSPACES","5"),(c3,"AI ENGINE","Key Configured" if connected else "Offline")]:
         with col: st.markdown(f'<div class="metric"><div class="metric-label">{label}</div><div class="metric-value">{val}</div></div>', unsafe_allow_html=True)
     st.markdown("### Explore your workspace")
     a,b = st.columns(2)
@@ -297,11 +352,33 @@ elif page == "◌ Settings":
     st.markdown("## ◌ Settings")
     st.markdown("### Optional live AI connection")
     st.write("You can use the offline features without an API key. To enable richer live responses, add a Gemini API key.")
-    key = st.text_input("Gemini API key", type="password", value=st.session_state.get("api_key",""), help="Stored only in this app session. For deployment, use Streamlit Secrets instead.")
+    key = st.text_input("Gemini API key (session only)", type="password", value=st.session_state.get("api_key",""), help="For deployment, use Streamlit Secrets. Never share this key.")
     if st.button("Save key for this session"):
         st.session_state.api_key = key.strip()
         st.success("Key saved for this session." if key.strip() else "API key cleared.")
     st.caption("Never share your API key or commit it to GitHub. Check the provider's current free-tier limits before use.")
+    if st.button("Test Gemini connection", use_container_width=True):
+        if not get_gemini_key():
+            st.warning("No Gemini key found. Add GEMINI_API_KEY in Streamlit Secrets first.")
+        else:
+            with st.spinner("Testing Gemini connection..."):
+                test_result = gemini_answer(
+                    "Reply with exactly: NEXORA connection successful.",
+                    [], "General Assistant", ""
+                )
+            error_markers = (
+                "Gemini rejected the API key", "Gemini access was denied",
+                "selected Gemini model is not available",
+                "Gemini's request limit has been reached",
+                "could not reach Gemini", "Gemini connection error"
+            )
+            if test_result and any(marker in test_result for marker in error_markers):
+                st.error(test_result)
+            elif test_result:
+                st.success("Gemini connection test passed. NEXORA AI can now generate live responses.")
+            else:
+                st.error("No Gemini key was found. Check Streamlit Secrets.")
+
     st.markdown("---")
     st.markdown("### Personal memory")
     memory = st.text_area("A few details NEXORA can use as context", value=get_profile("memory",""), placeholder="Example: I am learning Python and prefer simple explanations.")

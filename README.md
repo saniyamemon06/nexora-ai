@@ -5,7 +5,7 @@ A dark, emerald-themed multi-workspace AI assistant built with Python and Stream
 ## Features included
 - AI Chat with four assistant modes
 - Offline demo responses (no API key required)
-- Optional Gemini-powered responses
+- Optional Gemini-powered responses using the current Google Gen AI Python SDK
 - Writing Studio for emails, captions, summaries, study notes and blog outlines
 - Code Assistant for text-based Python review
 - Document Intelligence for TXT, Markdown, PDF and DOCX text extraction/search
@@ -40,7 +40,7 @@ Never commit API keys to GitHub. Provider availability, pricing and free-tier li
 
 ## Project limitations (be transparent in submission)
 - Offline Demo Mode uses built-in response patterns, not a trained ML model or a live LLM.
-- Gemini mode requires a valid API key and internet access.
+- Gemini mode requires a valid Gemini API key, internet access, and a model available to that key/project.
 - Document Q&A uses keyword-based passage matching, not semantic embeddings or RAG.
 - Code Assistant reviews code as text; it does not execute code.
 - Voice interaction, multi-user authentication, cloud database, and persistent hosted storage are not implemented in this version.
